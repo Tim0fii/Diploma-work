@@ -1,0 +1,95 @@
+# Sentinel — local stack.
+#
+# Image tags come from infra/versions.env; secrets from .env (copy of .env.example). Run from the repo root:
+#   docker compose --env-file infra/versions.env --env-file .env -f infra/docker-compose.yml up -d
+#
+# Profiles (docs/02 §5):
+#   core  — services WITHOUT a `profiles:` key; they always start (platform DB, Redis, Mailpit, and from
+#           Phase 1 the telemetry backends).
+#   lab   — demo shop: 4 services, shop-db, Toxiproxy            (Phase 1)
+#   debug — Grafana for checking raw telemetry, not product UI  (Phase 1)
+#   load  — k6 constant traffic                                  (Phase 1)
+#
+# Every image reference uses `${VAR:?}` so a missing versions.env fails loudly instead of pulling `latest`.
+
+name: sentinel
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # ---------------------------------------------------------------- core ----
+  postgres:
+    image: ${POSTGRES_IMAGE:?POSTGRES_IMAGE not set - pass --env-file infra/versions.env}
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER not set - copy .env.example to .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD not set - copy .env.example to .env}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB not set - copy .env.example to .env}
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      - "5432:5432"
+    volumes:
+      # PostgreSQL 18 images keep data under /var/lib/postgresql/18/docker — mount the parent directory.
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    logging: *default-logging
+    restart: unless-stopped
+
+  redis:
+    image: ${REDIS_IMAGE:?REDIS_IMAGE not set - pass --env-file infra/versions.env}
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          memory: 192m
+    logging: *default-logging
+    restart: unless-stopped
+
+  mailpit:
+    image: ${MAILPIT_IMAGE:?MAILPIT_IMAGE not set - pass --env-file infra/versions.env}
+    environment:
+      TZ: UTC
+      MP_MAX_MESSAGES: "500"
+    ports:
+      - "8025:8025" # web UI
+      - "1025:1025" # SMTP
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 64m
+    logging: *default-logging
+    restart: unless-stopped
+
+  # Phase 1 adds here: otel-collector, prometheus, loki, tempo (core);
+  # api-gateway, order-service, payment-service, inventory-service, shop-db, toxiproxy (lab);
+  # grafana (debug); k6 (load). Their tags are already pinned in infra/versions.env.
+
+volumes:
+  postgres-data:
+  redis-data:
