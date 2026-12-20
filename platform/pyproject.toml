@@ -1,0 +1,75 @@
+[project]
+name = "sentinel-platform"
+version = "0.1.0"
+description = "Sentinel backend: API, analytics worker, detection, correlation and RCA."
+readme = "README.md"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "fastapi>=0.168.3,<0.169",
+    "uvicorn>=0.58.0,<0.59",
+    "pydantic>=2.14.4,<2.15",
+    "pydantic-settings>=2.16.4,<2.17",
+    "structlog>=26.1.0,<26.2",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0,<0.30",
+    "mypy>=2.5.0,<2.6",
+    "pre-commit>=4.7.0,<4.8",
+    "pytest>=9.2.0,<9.3",
+    "pytest-asyncio>=1.5.0,<1.6",
+    "pytest-cov>=7.1.0,<7.2",
+    "ruff>=0.17.8,<0.18",
+]
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+# The directory is `platform/`, but the import package is `sentinel`:
+# a top-level package named `platform` would shadow the Python stdlib module of the same name.
+module-name = "sentinel"
+
+# ---------------------------------------------------------------- ruff ----
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F",  # pycodestyle, pyflakes
+    "I",            # isort
+    "B",            # bugbear
+    "UP",           # pyupgrade
+    "SIM",          # simplify
+    "ASYNC",        # async pitfalls
+    "DTZ",          # naive datetimes (all timestamps must be UTC-aware)
+    "N",            # naming
+    "RUF",
+    "PT",           # pytest style
+    "S",            # bandit (security)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"] # assert is fine in tests
+
+# ---------------------------------------------------------------- mypy ----
+[tool.mypy]
+python_version = "3.14"
+strict = true
+files = ["src", "tests"]
+plugins = ["pydantic.mypy"]
+
+# --------------------------------------------------------------- pytest ---
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers"
+
+[tool.coverage.run]
+source = ["sentinel"]
+branch = true
