@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  platform:
+    name: platform (Python)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: platform
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.14.0"
+          enable-cache: true
+      - name: Install (from uv.lock)
+        run: uv sync --locked
+      - name: Ruff lint
+        run: uv run ruff check .
+      - name: Ruff format
+        run: uv run ruff format --check .
+      - name: Mypy (strict)
+        run: uv run mypy
+      - name: Pytest
+        run: uv run pytest --cov --cov-report=term
+
+  web:
+    name: web (React)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26.15.1"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install (from package-lock.json)
+        run: npm ci
+      - name: ESLint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Vitest
+        run: npm test
+      - name: Build
+        run: npm run build
+
+  compose:
+    name: compose (config + smoke)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Create .env from example
+        run: cp .env.example .env
+      - name: Validate compose file
+        run: docker compose --env-file infra/versions.env --env-file .env -f infra/docker-compose.yml config --quiet
+      - name: Start core services and wait for healthchecks
+        run: docker compose --env-file infra/versions.env --env-file .env -f infra/docker-compose.yml up -d --wait --wait-timeout 180
+      - name: Show status
+        if: always()
+        run: docker compose --env-file infra/versions.env --env-file .env -f infra/docker-compose.yml ps -a
+      - name: Logs on failure
+        if: failure()
+        run: docker compose --env-file infra/versions.env --env-file .env -f infra/docker-compose.yml logs --no-color
+      - name: Tear down
+        if: always()
+        run: docker compose --env-file infra/versions.env --env-file .env -f infra/docker-compose.yml down -v

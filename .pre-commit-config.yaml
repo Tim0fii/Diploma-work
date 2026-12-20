@@ -1,0 +1,55 @@
+# Install once per clone:  cd platform; uv run pre-commit install
+# Tool versions for ruff / eslint come from the lockfiles (uv.lock, package-lock.json), not from this file.
+default_install_hook_types: [pre-commit, commit-msg]
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: \.md$
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: [--fix=lf]
+        exclude: \.(ps1|cmd|bat)$
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+        exclude: ^web/tsconfig.*\.json$ # tsconfig is JSONC (comments allowed)
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      - id: detect-private-key
+
+  # Conventional commits: feat:, fix:, docs:, chore:, test:, refactor:, ci:, build:, perf:, style:, revert:
+  - repo: https://github.com/compilerla/conventional-pre-commit
+    rev: v4.5.0
+    hooks:
+      - id: conventional-pre-commit
+        stages: [commit-msg]
+
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check (platform)
+        entry: uv run --project platform ruff check --fix --force-exclude
+        language: system
+        types_or: [python, pyi]
+        files: ^platform/
+      - id: ruff-format
+        name: ruff format (platform)
+        entry: uv run --project platform ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+        files: ^platform/
+      - id: eslint
+        name: eslint (web)
+        entry: npm --prefix web run lint
+        language: system
+        files: ^web/.*\.(ts|tsx|js|jsx)$
+        pass_filenames: false
+      - id: gofmt
+        name: gofmt (lab Go services)
+        entry: gofmt -l -w
+        language: system
+        types: [go]
