@@ -65,3 +65,30 @@ Add an entry every time something breaks, takes much longer than planned, or a t
 - Verified locally: ruff/format/mypy/pytest green (100 % coverage of the skeleton), eslint/typecheck/vitest/build green, all pre-commit hooks pass, `docker compose config` valid, core services healthy with `up --wait` (~53 MiB RAM total).
 - Not done: GitHub remote, first CI run, branch protection (need the author's GitHub account). Tag `phase-0` is set only after the first green CI run, because "CI green" is the phase exit criterion.
 - Deviations: TS 6.0 instead of 7.1 (ADR-0006); `platform/src/sentinel` layout.
+
+### 2026-12-26 — First CI run: platform job failed in "Set up job"
+- Phase: 0
+- Context: First push to GitHub; `web` and `compose` jobs green, `platform` red after 4 s.
+- Problem: `Error: Unable to resolve action astral-sh/setup-uv@v10, unable to find version v10`.
+- Root cause: `astral-sh/setup-uv` publishes only full version tags (`v10.4.2`), no floating major tag like `actions/*` do. I wrote the workflow from the "latest release" number without checking the tag existed.
+- Resolution: All actions pinned to commit SHAs with a version comment (`checkout` v7.0.1, `setup-node` v7.2.0, `setup-uv` v10.4.2). This also matches golden rule 3 (pin exact versions). Reproduced and verified locally with `act` 0.2.99 (`.actrc` pins the runner image `catthehacker/ubuntu:act-24.04-20261222`).
+- Time lost: ~1 h
+- Thesis relevance: lesson learned (pin CI actions by SHA; run workflows locally with act before pushing).
+
+### 2026-12-26 — `SENTINEL_CORS_ORIGINS` from .env.example crashed the API
+- Phase: 0
+- Context: Running the CI workflow locally with act, which loads the repo's `.env` into the job environment.
+- Problem: `pydantic_settings.exceptions.SettingsError: error parsing value for field "cors_origins" from source "EnvSettingsSource"` during test collection.
+- Root cause: pydantic-settings decodes `list[str]` env values as JSON; `.env.example` documents a plain URL (`http://localhost:5173`). The API would have failed at startup with the shipped example config. GitHub CI did not catch it because no `.env` exists there.
+- Resolution: `cors_origins: Annotated[list[str], NoDecode]` plus a validator that splits comma-separated values; `tests/test_config.py` covers default, single, multiple and trailing-comma input.
+- Time lost: ~0.3 h
+- Thesis relevance: implementation detail (config handling); lesson learned (test with the real example env).
+
+### 2026-12-26 — Moving the repo folder broke the venv and git hooks
+- Phase: 0
+- Context: Repo moved from `Downloads\Diploma work` to `Documents\diploma\Diploma work`.
+- Problem: `uv run pytest` silently executed the old copy's source code; the pre-commit hook pointed at the old interpreter.
+- Root cause: On Windows, venv console-script launchers (`pytest.exe`, …) and `.git/hooks/pre-commit` embed absolute interpreter paths.
+- Resolution: Delete and recreate `platform/.venv` (`uv sync`), re-run `uv run pre-commit install`. Never copy a `.venv`; recreate it from `uv.lock`.
+- Time lost: ~0.2 h
+- Thesis relevance: lesson learned (Windows dev environment).
