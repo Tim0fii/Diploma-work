@@ -43,6 +43,18 @@ repos:
         language: system
         types_or: [python, pyi]
         files: ^platform/
+      - id: ruff-check-lab
+        name: ruff check (lab services, infra scripts)
+        entry: uv run --project lab ruff check --fix --force-exclude
+        language: system
+        types_or: [python, pyi]
+        files: ^(lab|infra/scripts)/
+      - id: ruff-format-lab
+        name: ruff format (lab services, infra scripts)
+        entry: uv run --project lab ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+        files: ^(lab|infra/scripts)/
       - id: eslint
         name: eslint (web)
         entry: npm --prefix web run lint

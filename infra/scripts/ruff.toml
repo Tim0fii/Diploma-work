@@ -1,0 +1,2 @@
+# Same lint/format rules as the lab services (pre-commit runs from the repo root, CI from lab/).
+extend = "../../lab/pyproject.toml"
