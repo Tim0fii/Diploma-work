@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, development]
   pull_request:
 
 permissions:
@@ -60,23 +60,93 @@ jobs:
       - name: Build
         run: npm run build
 
+  lab-lint:
+    name: lab (lint)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tags)
+        with:
+          version: "0.14.0"
+          enable-cache: true
+      - name: Python services - ruff (from lab/uv.lock)
+        working-directory: lab
+        run: |
+          uv sync --locked --all-packages
+          uv run ruff check . ../infra/scripts
+          uv run ruff format --check . ../infra/scripts
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: lab/payment-service/go.mod
+          cache-dependency-path: lab/payment-service/go.sum
+      - name: payment-service - gofmt, go vet, build
+        working-directory: lab/payment-service
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
+          go build ./...
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.15.1"
+          cache: npm
+          cache-dependency-path: lab/api-gateway/package-lock.json
+      - name: api-gateway - install and syntax check
+        working-directory: lab/api-gateway
+        run: |
+          npm ci
+          npm run check
+
+  # Steps that start containers are skipped under `act` on Windows: act mounts the repo at /mnt/c/...,
+  # a path Docker Desktop's daemon cannot see, so config-file bind mounts break (dev-log 2026-12-26).
+  # Locally run the same check directly: `<base> --profile lab up -d --build --wait` + the smoke script.
   compose:
     name: compose (config + smoke)
     runs-on: ubuntu-24.04
+    env:
+      COMPOSE: docker compose --env-file infra/versions.env --env-file .env -f infra/docker-compose.yml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Create .env from example
         run: cp .env.example .env
-      - name: Validate compose file
-        run: docker compose --env-file infra/versions.env --env-file .env -f infra/docker-compose.yml config --quiet
+      - name: Validate compose file (all profiles)
+        run: $COMPOSE --profile lab --profile debug --profile load config --quiet
       - name: Start core services and wait for healthchecks
-        run: docker compose --env-file infra/versions.env --env-file .env -f infra/docker-compose.yml up -d --wait --wait-timeout 180
+        if: ${{ !env.ACT }}
+        run: $COMPOSE up -d --wait --wait-timeout 180
       - name: Show status
-        if: always()
-        run: docker compose --env-file infra/versions.env --env-file .env -f infra/docker-compose.yml ps -a
+        if: ${{ always() && !env.ACT }}
+        run: $COMPOSE ps -a
       - name: Logs on failure
-        if: failure()
-        run: docker compose --env-file infra/versions.env --env-file .env -f infra/docker-compose.yml logs --no-color
+        if: ${{ failure() && !env.ACT }}
+        run: $COMPOSE logs --no-color
       - name: Tear down
-        if: always()
-        run: docker compose --env-file infra/versions.env --env-file .env -f infra/docker-compose.yml down -v
+        if: ${{ always() && !env.ACT }}
+        run: $COMPOSE down -v
+
+  lab-e2e:
+    name: lab (end-to-end telemetry)
+    runs-on: ubuntu-24.04
+    env:
+      COMPOSE: docker compose --env-file infra/versions.env --env-file .env -f infra/docker-compose.yml --profile lab
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tags)
+        with:
+          version: "0.14.0"
+      - name: Create .env from example
+        run: cp .env.example .env
+      - name: Build lab images, start core + lab, wait for healthchecks
+        if: ${{ !env.ACT }}
+        run: $COMPOSE up -d --build --wait --wait-timeout 300
+      - name: Telemetry smoke test (Phase 1 done criteria)
+        if: ${{ !env.ACT }}
+        run: uv run infra/scripts/smoke_telemetry.py
+      - name: Show status
+        if: ${{ always() && !env.ACT }}
+        run: $COMPOSE ps -a
+      - name: Logs on failure
+        if: ${{ failure() && !env.ACT }}
+        run: $COMPOSE logs --no-color
+      - name: Tear down
+        if: ${{ always() && !env.ACT }}
+        run: $COMPOSE down -v
