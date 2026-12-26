@@ -4,13 +4,15 @@
 #   docker compose --env-file infra/versions.env --env-file .env -f infra/docker-compose.yml up -d
 #
 # Profiles (docs/02 §5):
-#   core  — services WITHOUT a `profiles:` key; they always start (platform DB, Redis, Mailpit, and from
-#           Phase 1 the telemetry backends).
-#   lab   — demo shop: 4 services, shop-db, Toxiproxy            (Phase 1)
-#   debug — Grafana for checking raw telemetry, not product UI  (Phase 1)
-#   load  — k6 constant traffic                                  (Phase 1)
+#   core  — services WITHOUT a `profiles:` key; they always start: platform DB, Redis, Mailpit and the
+#           telemetry pipeline (OTel Collector -> Prometheus / Loki / Tempo).
+#   lab   — demo shop: api-gateway (Node), order-service + inventory-service (Python),
+#           payment-service (Go), shop-db behind Toxiproxy.
+#   debug — Grafana for checking raw telemetry (not the product UI).
+#   load  — k6 constant traffic against the demo shop.
 #
 # Every image reference uses `${VAR:?}` so a missing versions.env fails loudly instead of pulling `latest`.
+# Ports bound to 127.0.0.1 are for local debugging/the platform only; 4319/4320 (connected apps) are public.
 
 name: sentinel
 
@@ -19,6 +21,17 @@ x-logging: &default-logging
   options:
     max-size: "10m"
     max-file: "3"
+
+# Shared OpenTelemetry SDK settings for the four demo services.
+x-otel-env: &otel-env
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  OTEL_RESOURCE_ATTRIBUTES: service.namespace=shop,deployment.environment.name=lab
+  OTEL_METRIC_EXPORT_INTERVAL: "10000"
+  # Stable HTTP semconv everywhere -> one metric name for all languages: http.server.request.duration (s).
+  OTEL_SEMCONV_STABILITY_OPT_IN: http
+  FAULT_SEED: "42"
+  TZ: UTC
 
 services:
   # ---------------------------------------------------------------- core ----
@@ -86,10 +99,309 @@ services:
     logging: *default-logging
     restart: unless-stopped
 
-  # Phase 1 adds here: otel-collector, prometheus, loki, tempo (core);
-  # api-gateway, order-service, payment-service, inventory-service, shop-db, toxiproxy (lab);
-  # grafana (debug); k6 (load). Their tags are already pinned in infra/versions.env.
+  # ------------------------------------------------------ core: telemetry ----
+  otel-collector:
+    image: ${OTEL_COLLECTOR_IMAGE:?OTEL_COLLECTOR_IMAGE not set - pass --env-file infra/versions.env}
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    # docker_stats needs the Docker socket, which is root-owned inside Docker Desktop's VM (dev-log 2026-12-26).
+    user: "0:0"
+    environment:
+      SENTINEL_OTLP_TOKEN: ${SENTINEL_OTLP_TOKEN:?SENTINEL_OTLP_TOKEN not set - copy .env.example to .env}
+    volumes:
+      - ./otel-collector/config.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "127.0.0.1:4317:4317" # OTLP gRPC (lab, unauthenticated)
+      - "127.0.0.1:4318:4318" # OTLP HTTP (lab, unauthenticated)
+      - "4319:4319" # OTLP gRPC for connected apps (Bearer token)
+      - "4320:4320" # OTLP HTTP for connected apps (Bearer token)
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      loki:
+        condition: service_started
+      tempo:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 320m # contrib binary alone is ~170 MiB resident; memory_limiter uses 80 % of this
+    logging: *default-logging
+    restart: unless-stopped
+
+  prometheus:
+    image: ${PROMETHEUS_IMAGE:?PROMETHEUS_IMAGE not set - pass --env-file infra/versions.env}
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=24h
+      - --web.enable-otlp-receiver
+      - --web.enable-remote-write-receiver
+      - --enable-feature=exemplar-storage
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    logging: *default-logging
+    restart: unless-stopped
+
+  loki:
+    image: ${LOKI_IMAGE:?LOKI_IMAGE not set - pass --env-file infra/versions.env}
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
+    ports:
+      - "127.0.0.1:3100:3100"
+    # Distroless image (no shell/wget) -> no container healthcheck; readiness: GET :3100/ready.
+    deploy:
+      resources:
+        limits:
+          memory: 384m
+    logging: *default-logging
+    restart: unless-stopped
+
+  tempo:
+    image: ${TEMPO_IMAGE:?TEMPO_IMAGE not set - pass --env-file infra/versions.env}
+    command: ["-target=all", "-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    ports:
+      - "127.0.0.1:3200:3200"
+    healthcheck:
+      test: ["CMD", "/tempo", "-health"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    logging: *default-logging
+    restart: unless-stopped
+
+  # ----------------------------------------------------------------- lab ----
+  shop-db:
+    image: ${POSTGRES_IMAGE:?POSTGRES_IMAGE not set - pass --env-file infra/versions.env}
+    profiles: [lab]
+    environment:
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: ${SHOP_DB_PASSWORD:?SHOP_DB_PASSWORD not set - copy .env.example to .env}
+      POSTGRES_DB: shop
+      TZ: UTC
+      PGTZ: UTC
+    volumes:
+      - ../lab/shop-db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      # No named volume: the shop starts from the same state on every recreate (reproducible runs).
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shop -d shop"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          memory: 192m
+    logging: *default-logging
+    restart: unless-stopped
+
+  # Network fault injection between the services and shop-db (ADR-0003). One proxy per edge:
+  #   order_db (:15432, order-service) and inventory_db (:15433, inventory-service).
+  toxiproxy:
+    image: ${TOXIPROXY_IMAGE:?TOXIPROXY_IMAGE not set - pass --env-file infra/versions.env}
+    profiles: [lab]
+    command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json", "-seed=42"]
+    volumes:
+      - ./toxiproxy/toxiproxy.json:/config/toxiproxy.json:ro
+    ports:
+      - "127.0.0.1:8474:8474" # Toxiproxy HTTP API (lab control, Phase 3)
+    depends_on:
+      shop-db:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 48m
+    logging: *default-logging
+    restart: unless-stopped
+
+  inventory-service:
+    build:
+      context: ../lab
+      dockerfile: python.Dockerfile
+      args:
+        PYTHON_BASE_IMAGE: ${PYTHON_BASE_IMAGE:?PYTHON_BASE_IMAGE not set - pass --env-file infra/versions.env}
+        UV_IMAGE: ${UV_IMAGE:?UV_IMAGE not set - pass --env-file infra/versions.env}
+        SERVICE: inventory-service
+    image: sentinel-lab/inventory-service:dev
+    profiles: [lab]
+    environment:
+      <<: *otel-env
+      OTEL_SERVICE_NAME: inventory-service
+      APP_MODULE: inventory_service.main:app
+      DATABASE_URL: postgresql+asyncpg://shop:${SHOP_DB_PASSWORD}@toxiproxy:15433/shop
+    ports:
+      - "127.0.0.1:8083:8000" # fault flags / debugging only
+    depends_on:
+      toxiproxy:
+        condition: service_started
+      otel-collector:
+        condition: service_started
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0" # makes CPU saturation (S3) visible
+          memory: 192m
+    logging: *default-logging
+    restart: unless-stopped
+
+  order-service:
+    build:
+      context: ../lab
+      dockerfile: python.Dockerfile
+      args:
+        PYTHON_BASE_IMAGE: ${PYTHON_BASE_IMAGE:?PYTHON_BASE_IMAGE not set - pass --env-file infra/versions.env}
+        UV_IMAGE: ${UV_IMAGE:?UV_IMAGE not set - pass --env-file infra/versions.env}
+        SERVICE: order-service
+    image: sentinel-lab/order-service:dev
+    profiles: [lab]
+    environment:
+      <<: *otel-env
+      OTEL_SERVICE_NAME: order-service
+      APP_MODULE: order_service.main:app
+      DATABASE_URL: postgresql+asyncpg://shop:${SHOP_DB_PASSWORD}@toxiproxy:15432/shop
+      INVENTORY_URL: http://inventory-service:8000
+    ports:
+      - "127.0.0.1:8081:8000" # fault flags / debugging only
+    depends_on:
+      inventory-service:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0" # makes CPU saturation (S3) visible
+          memory: 192m
+    logging: *default-logging
+    restart: unless-stopped
+
+  payment-service:
+    build:
+      context: ../lab/payment-service
+      args:
+        GO_BUILD_IMAGE: ${GO_BUILD_IMAGE:?GO_BUILD_IMAGE not set - pass --env-file infra/versions.env}
+    image: sentinel-lab/payment-service:dev
+    profiles: [lab]
+    environment:
+      <<: *otel-env
+      OTEL_SERVICE_NAME: payment-service
+    ports:
+      - "127.0.0.1:8082:8080" # fault flags / debugging only
+    depends_on:
+      otel-collector:
+        condition: service_started
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0" # makes CPU saturation (S3) visible
+          memory: 64m
+    logging: *default-logging
+    restart: unless-stopped
+
+  api-gateway:
+    build:
+      context: ../lab/api-gateway
+      args:
+        NODE_BASE_IMAGE: ${NODE_BASE_IMAGE:?NODE_BASE_IMAGE not set - pass --env-file infra/versions.env}
+    image: sentinel-lab/api-gateway:dev
+    profiles: [lab]
+    environment:
+      <<: *otel-env
+      OTEL_SERVICE_NAME: api-gateway
+      OTEL_TRACES_EXPORTER: otlp
+      OTEL_METRICS_EXPORTER: otlp
+      OTEL_LOGS_EXPORTER: otlp
+      OTEL_NODE_ENABLED_INSTRUMENTATIONS: http,express,undici,pino
+      OTEL_NODE_RESOURCE_DETECTORS: env,host,process
+      ORDER_SERVICE_URL: http://order-service:8000
+      PAYMENT_SERVICE_URL: http://payment-service:8080
+    ports:
+      - "8080:8080"
+    depends_on:
+      order-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0" # makes CPU saturation (S3) visible
+          memory: 192m
+    logging: *default-logging
+    restart: unless-stopped
+
+  # --------------------------------------------------------------- debug ----
+  grafana:
+    image: ${GRAFANA_IMAGE:?GRAFANA_IMAGE not set - pass --env-file infra/versions.env}
+    profiles: [debug]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD not set - copy .env.example to .env}
+      # Debug-only and bound to 127.0.0.1: anonymous admin, no login form.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    ports:
+      - "127.0.0.1:3001:3000"
+    depends_on:
+      - prometheus
+      - loki
+      - tempo
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    logging: *default-logging
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- load ----
+  k6:
+    image: ${K6_IMAGE:?K6_IMAGE not set - pass --env-file infra/versions.env}
+    profiles: [load]
+    command: ["run", "--quiet", "--no-summary", "/scripts/shop.js"]
+    environment:
+      BASE_URL: http://api-gateway:8080
+      RATE: ${K6_RATE:-20}
+      DURATION: ${K6_DURATION:-24h}
+      SEED: ${K6_SEED:-42}
+    volumes:
+      - ./k6:/scripts:ro
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 192m
+    logging: *default-logging
+    restart: "no" # a finished run (DURATION) must not start over
 
 volumes:
   postgres-data:
   redis-data:
+  prometheus-data:
+  loki-data:
+  tempo-data:

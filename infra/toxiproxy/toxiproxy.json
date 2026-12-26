@@ -1,0 +1,14 @@
+[
+  {
+    "name": "order_db",
+    "listen": "0.0.0.0:15432",
+    "upstream": "shop-db:5432",
+    "enabled": true
+  },
+  {
+    "name": "inventory_db",
+    "listen": "0.0.0.0:15433",
+    "upstream": "shop-db:5432",
+    "enabled": true
+  }
+]
