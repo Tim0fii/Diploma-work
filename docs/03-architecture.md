@@ -83,14 +83,21 @@ class RcaMethod(Protocol):
 
 ## 5. Ports (host)
 
+Telemetry backends, the lab collector port and the lab debug ports bind to `127.0.0.1`; *public* ports and the core
+services (Postgres, Redis, Mailpit) bind to all interfaces. Containers talk to each other over the compose network.
+
 | Port | Service | Port | Service |
 |---|---|---|---|
-| 5173 | web (dev) | 4317/4318 | collector OTLP gRPC/HTTP |
-| 8000 | api | 9090 | Prometheus |
-| 8080 | api-gateway (demo) | 3100 | Loki |
+| 5173 | web (dev) | 4317/4318 | collector OTLP gRPC/HTTP (lab, no auth) |
+| 8000 | api | 4319/4320 | collector OTLP gRPC/HTTP for connected apps, Bearer token — *public* |
+| 8080 | api-gateway (demo) — *public* | 9090 | Prometheus |
+| 8081 / 8082 / 8083 | order / payment / inventory (`/__fault`, debugging) | 3100 | Loki |
 | 5432 | platform Postgres | 3200 | Tempo |
 | 6379 | Redis | 8474 | Toxiproxy API |
-| 8025 | Mailpit UI | 3001 | Grafana (debug profile) |
+| 8025 / 1025 | Mailpit UI / SMTP | 3001 | Grafana (debug profile) |
+
+shop-db has no host port; services reach it only through Toxiproxy (`toxiproxy:15432` for order-service,
+`toxiproxy:15433` for inventory-service), so every DB call can be faulted per edge.
 
 ## 6. Fault scenarios (ground truth = target service)
 

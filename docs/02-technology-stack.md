@@ -65,13 +65,13 @@ A major-version change during development needs an ADR in `docs/adr/` (this beco
 
 ## 4. Demo microservices (polyglot — shows OTel interoperability)
 
-| Service | Language / framework | OTel |
+| Service | Language / framework | OTel (pinned in the lockfiles at scaffold, Phase 1) |
 |---|---|---|
-| `api-gateway` | Node.js 26 + Express 5.3.x + pino 10.x | `@opentelemetry/sdk-node` 0.303.x + auto-instrumentations-node 0.85.x |
-| `order-service` | Python 3.14 + FastAPI | opentelemetry-instrumentation-fastapi / -sqlalchemy / -httpx |
-| `payment-service` | **Go 1.27** (net/http) | `go.opentelemetry.io/otel` + `otelhttp` (newest at scaffold) |
+| `api-gateway` | Node.js 26 + Express 5.3.0 + pino 10.4.0 | `@opentelemetry/sdk-node` 0.303.0 + auto-instrumentations-node 0.85.0 (http, express, undici, pino); ESM loader via import-in-the-middle 3.7.2 sync hooks |
+| `order-service` | Python 3.14 + FastAPI 0.168 + SQLAlchemy 2.1 / asyncpg | SDK 1.46.2; instrumentation-fastapi / -sqlalchemy / -httpx / -logging 0.67b2 (shared `lab/pycommon`) |
+| `payment-service` | **Go 1.27** (net/http) | `go.opentelemetry.io/otel` 1.48.0, `otelhttp` 0.73.0, `otelslog` bridge 0.21.1, `otlploghttp` 0.24.0 |
 | `inventory-service` | Python 3.14 + FastAPI | same as order |
-| `shop-db` | PostgreSQL 18 | via Toxiproxy (fault injection) |
+| `shop-db` | PostgreSQL 18 | via Toxiproxy (fault injection); spans get `peer.service=shop-db` in the collector |
 
 ## 5. Data, messaging, infra
 

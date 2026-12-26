@@ -92,3 +92,81 @@ Add an entry every time something breaks, takes much longer than planned, or a t
 - Resolution: Delete and recreate `platform/.venv` (`uv sync`), re-run `uv run pre-commit install`. Never copy a `.venv`; recreate it from `uv.lock`.
 - Time lost: ~0.2 h
 - Thesis relevance: lesson learned (Windows dev environment).
+
+### 2026-12-26 — Collector 0.167: `batch` processor deprecated, exporters renamed
+- Phase: 1
+- Context: Writing `infra/otel-collector/config.yaml` from tutorials that use `batch` + `otlp`/`otlphttp` exporters.
+- Problem: In contrib 0.167 the `batch` processor is marked *Deprecated*; the OTLP exporters are now `otlp_grpc` / `otlp_http`.
+- Root cause: Batching moved into exporterhelper (`sending_queue.batch`), so batching happens per exporter after the queue.
+- Resolution: No `batch` processor; every exporter has `sending_queue: {batch: {}}`. Config checked with `otelcol-contrib validate` of the pinned image (golden rule 2).
+- Time lost: ~0.3 h
+- Thesis relevance: implementation detail (tutorials for older versions are misleading; validate configs with the pinned binary).
+
+### 2026-12-26 — `docker_stats` needs the Docker socket → collector runs as root
+- Phase: 1
+- Context: Container CPU/memory metrics (needed for S3 CPU saturation and S6 memory leak) via the `docker_stats` receiver.
+- Problem: The contrib image runs as UID 10001, while `/var/run/docker.sock` is root-owned (`0660`), so the receiver cannot open the socket without extra privileges (decided up front, not tried as non-root).
+- Root cause: Docker Desktop does not expose a stable `docker` group GID that `group_add` could reference on every machine.
+- Resolution: `user: "0:0"` for the collector only, socket mounted read-only. Accepted for a local lab; security limitation to note in the thesis (in production use cAdvisor/kubelet stats or a socket proxy that allows only `GET /containers`). A `filter` processor keeps only containers of compose project `sentinel`, and a `transform` copies the compose service label into `service.name`, so container metrics join the service's own telemetry.
+- Time lost: ~0.2 h
+- Thesis relevance: limitation (security trade-off).
+
+### 2026-12-26 — Python OTel 1.46: logging handler moved to a separate package
+- Phase: 1
+- Context: Exporting Python `logging` records as OTLP logs with trace context.
+- Problem: `from opentelemetry.sdk._logs import LoggingHandler` is deprecated; in 1.46 the SDK logs API is `opentelemetry.sdk.logs` and `LoggingHandler` lives in `opentelemetry-instrumentation-logging` (`opentelemetry.instrumentation.logging.handler`).
+- Resolution: Added `opentelemetry-instrumentation-logging==0.67b2` to `lab/pycommon`; root logger gets a stdout handler (with trace_id/span_id) plus the OTLP `LoggingHandler`.
+- Time lost: ~0.3 h
+- Thesis relevance: implementation detail (logs signal is the youngest OTel signal; APIs still move).
+
+### 2026-12-26 — Toxiproxy hides the database identity in traces
+- Phase: 1
+- Context: Services reach shop-db through Toxiproxy (ADR-0003); Tempo should show a `shop-db` node in the service graph.
+- Problem: DB client spans carry `server.address=toxiproxy`, so Tempo would name the database node "toxiproxy" (and merge both proxied edges).
+- Root cause: Tempo names database nodes from `peer.service` → `server.address` → `network.peer.address` → `database_name_attributes`; the proxy is the visible peer.
+- Resolution: Collector `transform/shop_db_peer` sets `peer.service="shop-db"` on CLIENT spans with `db.system(.name)=postgresql`. Verified edges `order-service → shop-db` and `inventory-service → shop-db` (connection_type `database`).
+- Time lost: ~0.2 h
+- Thesis relevance: implementation detail (fault-injection infrastructure must not distort the dependency graph RCA relies on).
+
+### 2026-12-26 — Node ESM: express and pino were not instrumented
+- Phase: 1
+- Context: api-gateway is ESM (`"type": "module"`), started with `node --import @opentelemetry/auto-instrumentations-node/register`.
+- Problem: The trace showed only a generic `POST` server span (no `POST /api/checkout`) and Loki had **no** gateway logs, while http/fetch spans worked.
+- Root cause: The register entry point patches only CommonJS `require`. ESM imports of `express`/`pino` need the import-in-the-middle loader hook; http/undici work because they use diagnostics channels. The documented `module.register(@opentelemetry/instrumentation/hook.mjs)` works but prints `DEP0205` on Node 26 (`module.register()` deprecated).
+- Resolution: `src/instrumentation.mjs` registers import-in-the-middle 3.7.2's **synchronous** loader (`register-hooks.mjs`, `module.registerHooks`) for `express` and `pino` only, then starts the SDK. Gateway spans are route-named and pino logs reach Loki with trace_id.
+- Time lost: ~0.7 h
+- Thesis relevance: lesson learned (auto-instrumentation is not automatic for ESM; verify every signal per service, not just "a trace exists").
+
+### 2026-12-26 — Tempo service graph: paired edges silently missing
+- Phase: 1
+- Context: Done-criterion `traces_service_graph_request_total` with `dimensions: ["sentinel.source"]` (to tell lab from connected apps).
+- Problem: Prometheus had only the virtual `user → api-gateway` edge, although `tempo_metrics_generator_processor_service_graphs_edges` counted 147 edges and remote write reported 0 failed samples. No error in Tempo logs.
+- Root cause (empirical): Without the dimension all edges appear; with it, only edges built from a single span (virtual nodes) survive. The client- and server-side copies of the dimension map to the same label and the paired edge is dropped — presumably a label collision in the 3.1 registry.
+- Resolution: `enable_client_server_prefix: true` → labels `client_sentinel_source` / `server_sentinel_source`; all edges present (gateway→order, gateway→payment, order→inventory, both DB edges). Bisected by toggling one option at a time.
+- Time lost: ~0.5 h
+- Thesis relevance: lesson learned (a "metric exists" check is too weak; the smoke test now asserts specific edges).
+
+### 2026-12-26 — Smaller Phase 1 findings
+- Phase: 1
+- k6 1.x rejects the `randomSeed` option ("unknown field"), so `Math.random()` was unseeded. The script now uses its own mulberry32 PRNG seeded from `SEED` + VU id → reproducible request mix (docs/05).
+- Docker Compose 5 refuses a top-level `cpus:` next to `deploy.resources.limits` ("can't set distinct values"); CPU limits moved to `deploy.resources.limits.cpus`.
+- `tempo -config.verify` needs an explicit `=true`; Loki/Tempo images are distroless (no shell), so Loki has no container healthcheck and Tempo uses `/tempo -health`.
+- Collector at 256 MiB idled near the memory_limiter soft limit (contrib binary ≈ 170 MiB resident); raised to 320 MiB. No data refused.
+- Git Bash rewrites `/scripts/...` arguments for `docker compose run` into Windows paths; use `MSYS_NO_PATHCONV=1`.
+- Thesis relevance: implementation details.
+
+### 2026-12-26 — `act` cannot run the compose jobs on Windows; `down -v` hit the local stack
+- Phase: 1
+- Context: Running the CI workflow locally with `act push` before pushing.
+- Problem: `lab-e2e` failed: `error mounting ".../infra/prometheus/prometheus.yml" … not a directory`; Loki: `read /etc/loki/loki.yaml: is a directory`. The job's `down -v` also deleted the developer's local `sentinel_*` volumes.
+- Root cause: act mounts the repo at `/mnt/c/...` inside its job container; compose hands that path to Docker Desktop's daemon, which cannot see it and bind-mounts an empty directory instead. The CI compose project name equals the local one.
+- Resolution: Steps that start containers are skipped under act (`if: ${{ !env.ACT }}`); lint, tests and `compose config` still run locally. The end-to-end check is run directly: `<base> --profile lab up -d --build --wait` + `uv run infra/scripts/smoke_telemetry.py`. On GitHub runners the full jobs run.
+- Time lost: ~0.4 h
+- Thesis relevance: limitation (local CI emulation is partial on Windows).
+
+### 2026-12-26 — Phase 1 summary (Telemetry pipeline + Lab)
+- Phase: 1
+- Delivered: core telemetry services in compose — OTel Collector contrib 0.167 (OTLP in for lab on 4317/4318 and for connected apps on 4319/4320 with Bearer auth; `docker_stats`; exporters to Prometheus OTLP, Loki OTLP, Tempo), Prometheus 3.14 (OTLP + remote-write receivers, exemplars, 24 h retention), Loki 3.7 (monolithic, OTLP, 24 h retention), Tempo 3.1 (monolithic, metrics-generator service graphs + span metrics → Prometheus). Lab profile: api-gateway (Node 26/Express 5), order- and inventory-service (Python 3.14/FastAPI, shared `lab/pycommon`), payment-service (Go 1.27, scratch image), shop-db (PostgreSQL 18, seeded) behind Toxiproxy (one proxy per DB edge). Identical `/__fault` API (errors, cpu, memory; seeded RNG; UTC `applied_at`) in all three languages. k6 load profile (constant arrival rate, seeded). Grafana debug profile with linked datasources. `infra/scripts/smoke_telemetry.py` + CI jobs `lab (lint)` and `lab (end-to-end telemetry)`; pre-commit ruff for `lab/` and `infra/scripts/`.
+- Verified locally (clean volumes): smoke test passes — one trace across api-gateway, order, inventory, payment in nodejs/python/go; Loki logs with the same trace_id from all four services; service-graph edges incl. both shop-db edges; `http_server_request_duration_seconds` from all four services; container metrics per service. Fault flags (HTTP 500 cascade to 502, CPU ≈ 100 % of one core, memory capped at `max_mb`), Toxiproxy latency (checkout 0.06 s → 2.2 s) and Bearer auth (401/401/200) checked by hand. k6 20 req/s: 0 % errors, p95 88 ms; whole stack ≈ 0.8 GB RAM. `act push`: all jobs green (container steps skipped, see above).
+- Deviations: collector runs as root for `docker_stats`; Tempo needs `enable_client_server_prefix`; gateway uses an explicit ESM preload instead of the plain register entry.
+- Not done (by plan): `fault_injections` ground-truth rows are written by the platform's lab-control API in Phase 3; the services only log flag changes with exact UTC timestamps.
