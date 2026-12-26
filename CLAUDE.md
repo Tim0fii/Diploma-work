@@ -42,6 +42,7 @@ Run from the repo root. One-time: `Copy-Item .env.example .env`. Image tags come
 - Backend: `cd platform; uv sync; uv run pytest; uv run ruff check .; uv run ruff format --check .; uv run mypy`
 - Web: `cd web; npm ci; npm run dev` / `npm test` / `npm run lint` / `npm run typecheck`
 - Pre-commit hooks (once per clone): `cd platform; uv run pre-commit install`
+- Run the GitHub Actions CI locally before pushing: `act push` (Docker must be running; runner image pinned in `.actrc`)
 - Windows note: if `uv` fails installing Python under `%APPDATA%`, set `UV_PYTHON_INSTALL_DIR=%USERPROFILE%\.uv-python` (see dev-log 2026-12-20).
 
 ## Environment
