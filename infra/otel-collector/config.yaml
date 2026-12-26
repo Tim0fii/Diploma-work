@@ -1,0 +1,140 @@
+# OpenTelemetry Collector Contrib 0.167.0 — the single entry point for all telemetry (docs/03 §1–2).
+# Written against the v0.167.0 component READMEs. Notes for this version:
+#   * exporters are `otlp_grpc` / `otlp_http` (renamed from `otlp` / `otlphttp` in 0.144);
+#   * the `batch` processor is Deprecated -> batching is done in each exporter's `sending_queue.batch`.
+#
+# Data flow: lab services --OTLP--> :4317/:4318      ┐
+#            connected apps --OTLP + Bearer--> :4319/:4320 ├─> traces -> Tempo, metrics -> Prometheus, logs -> Loki
+#            docker_stats (container CPU/memory)        ┘
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  # Connected applications (FR, operating mode 3) must send `Authorization: Bearer <token>`.
+  # Phase 2 replaces the static token with per-app API keys.
+  bearertokenauth/connected:
+    scheme: Bearer
+    token: ${env:SENTINEL_OTLP_TOKEN}
+
+receivers:
+  # Lab services inside the compose network (unauthenticated, not for external use).
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+  # Connected applications from outside: bearer-token authenticated.
+  otlp/connected:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4319
+        auth:
+          authenticator: bearertokenauth/connected
+      http:
+        endpoint: 0.0.0.0:4320
+        auth:
+          authenticator: bearertokenauth/connected
+  # Container CPU / memory for every compose service (risk R7 in docs/01).
+  docker_stats:
+    endpoint: unix:///var/run/docker.sock
+    collection_interval: 10s
+    container_labels_to_resource_attributes:
+      - strict: com.docker.compose.service
+      - strict: com.docker.compose.project
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+
+  resource/lab:
+    attributes:
+      - key: sentinel.source
+        value: lab
+        action: upsert
+  resource/connected:
+    attributes:
+      - key: sentinel.source
+        value: connected
+        action: upsert
+
+  # Behind Toxiproxy, DB client spans carry server.address=toxiproxy. Tempo 3 names the database node
+  # peer.service -> server.address -> ..., so without this both DB edges would point at "toxiproxy".
+  transform/shop_db_peer:
+    error_mode: ignore
+    trace_statements:
+      - set(span.attributes["peer.service"], "shop-db") where span.kind == SPAN_KIND_CLIENT and (span.attributes["db.system"] == "postgresql" or span.attributes["db.system.name"] == "postgresql")
+
+  # Only containers of this compose project; ignore anything else running on the host.
+  filter/docker_project:
+    error_mode: ignore
+    metric_conditions:
+      - resource.attributes["container.label.com.docker.compose.project"] != "sentinel"
+
+  # Name container metrics after the compose service, so `service_name` matches the app telemetry.
+  transform/docker_service_name:
+    error_mode: ignore
+    metric_statements:
+      - set(resource.attributes["service.name"], resource.attributes["container.label.com.docker.compose.service"]) where resource.attributes["container.label.com.docker.compose.service"] != nil
+
+exporters:
+  # Prometheus 3 native OTLP receiver (exporter appends /v1/metrics).
+  otlp_http/prometheus:
+    endpoint: http://prometheus:9090/api/v1/otlp
+    sending_queue:
+      batch: {}
+  # Loki 3.7 native OTLP endpoint (exporter appends /v1/logs).
+  otlp_http/loki:
+    endpoint: http://loki:3100/otlp
+    sending_queue:
+      batch: {}
+  otlp_grpc/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+    sending_queue:
+      batch: {}
+
+service:
+  extensions: [health_check, bearertokenauth/connected]
+  telemetry:
+    logs:
+      level: info
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
+  pipelines:
+    traces/lab:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/lab, transform/shop_db_peer]
+      exporters: [otlp_grpc/tempo]
+    traces/connected:
+      receivers: [otlp/connected]
+      processors: [memory_limiter, resource/connected]
+      exporters: [otlp_grpc/tempo]
+    metrics/lab:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/lab]
+      exporters: [otlp_http/prometheus]
+    metrics/connected:
+      receivers: [otlp/connected]
+      processors: [memory_limiter, resource/connected]
+      exporters: [otlp_http/prometheus]
+    metrics/containers:
+      receivers: [docker_stats]
+      processors: [memory_limiter, filter/docker_project, transform/docker_service_name]
+      exporters: [otlp_http/prometheus]
+    logs/lab:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/lab]
+      exporters: [otlp_http/loki]
+    logs/connected:
+      receivers: [otlp/connected]
+      processors: [memory_limiter, resource/connected]
+      exporters: [otlp_http/loki]

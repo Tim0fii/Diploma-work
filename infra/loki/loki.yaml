@@ -1,0 +1,67 @@
+# Grafana Loki 3.7.11, monolithic, filesystem storage.
+# Based on cmd/loki/loki-local-config.yaml at tag v3.7.11 (TSDB, schema v13) + OTLP and retention
+# settings from docs/sources/send-data/otel and operations/storage/retention at the same tag.
+# Logs arrive only via OTLP (collector -> /otlp/v1/logs); trace_id/span_id become structured metadata.
+
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+  log_level: info
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+query_range:
+  results_cache:
+    cache:
+      embedded_cache:
+        enabled: true
+        max_size_mb: 50
+
+schema_config:
+  configs:
+    - from: 2026-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+limits_config:
+  allow_structured_metadata: true
+  retention_period: 24h # dev retention (docs/02 §7)
+  otlp_config:
+    resource_attributes:
+      attributes_config:
+        # Default OTLP index labels (service.name, service.namespace, deployment.environment, ...) plus ours.
+        - action: index_label
+          attributes:
+            - sentinel.source
+
+compactor:
+  working_directory: /loki/compactor
+  compaction_interval: 10m
+  retention_enabled: true
+  retention_delete_delay: 1h
+  delete_request_store: filesystem
+
+ruler:
+  alertmanager_url: http://localhost:9093
+
+frontend:
+  encoding: protobuf
+
+analytics:
+  reporting_enabled: false

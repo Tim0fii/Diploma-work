@@ -1,0 +1,41 @@
+# Prometheus 3.14.0. Written against docs/configuration/configuration.md at v3.14.0.
+# Ingestion paths:
+#   * OTLP receiver (--web.enable-otlp-receiver): app + container metrics pushed by the collector;
+#   * remote-write receiver (--web.enable-remote-write-receiver): Tempo metrics-generator
+#     (traces_service_graph_* , traces_spanmetrics_*);
+#   * scrape: only the stack's own components (self-observability, NFR-09).
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+otlp:
+  # Resource attributes that become labels. service.name/namespace/instance.id are always mapped to
+  # job/instance; promoting service.name additionally gives a plain `service_name` label for queries.
+  promote_resource_attributes:
+    - service.name
+    - service.namespace
+    - service.version
+    - deployment.environment.name
+    - sentinel.source
+    - container.name
+  keep_identifying_resource_attributes: true
+
+storage:
+  tsdb:
+    # OTLP pushes from several SDKs can arrive slightly out of order (recommended by the OTLP guide).
+    out_of_order_time_window: 30m
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+  - job_name: otel-collector
+    static_configs:
+      - targets: ["otel-collector:8888"]
+  - job_name: tempo
+    static_configs:
+      - targets: ["tempo:3200"]
+  - job_name: loki
+    static_configs:
+      - targets: ["loki:3100"]
