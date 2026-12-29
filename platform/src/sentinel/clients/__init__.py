@@ -1,1 +1,1 @@
-"""HTTP clients for Prometheus, Loki and Tempo query APIs (Phase 2)."""
+"""HTTP clients for the Prometheus, Loki and Tempo query APIs."""
