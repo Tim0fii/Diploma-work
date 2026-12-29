@@ -211,6 +211,15 @@ Add an entry every time something breaks, takes much longer than planned, or a t
 - Time lost: ~0.3 h
 - Thesis relevance: lesson learned (test on a clean environment; a filled development database hides order dependencies).
 
+### 2026-12-29 — A service sometimes had no container metrics after a clean start
+- Phase: 2
+- Context: Repeating the CI run with empty volumes to check the fix above.
+- Problem: In 2 of 4 clean starts one check failed or `inventory-service` had no CPU and memory metrics at all, permanently and without an error in the collector log.
+- Root cause: Race in the `docker_stats` receiver (contrib 0.167). `start()` loads the container list, and only then `ContainerEventLoop` subscribes to Docker events since "now". A container started in between is in neither. `inventory-service` and `payment-service` were started together with the collector.
+- Resolution: The collector has a health check that passes 5 s after its start, and the lab (shop-db first) waits for it. This is a delay, not a real readiness probe: the image has no shell or HTTP client. If the collector is restarted while other containers start, the race is still possible.
+- Time lost: ~0.3 h
+- Thesis relevance: lesson learned (missing data looks like "no anomaly"; experiment runs must check that every service has all signals before a fault is injected).
+
 ### 2026-12-29 — Phase 2 summary (Backend core + UI shell)
 - Phase: 2
 - Delivered (backend): PostgreSQL models and migration (users, api_keys, services); login with JWT access tokens (15 min) and rotating refresh tokens (7 d, HttpOnly cookie, Redis denylist), Argon2, login throttling; roles viewer < engineer < admin; user and API-key administration; OTLP ingest gateway for connected applications (ADR-0007); clients for Prometheus, Loki and Tempo with retries, a total time budget and typed errors; endpoints for services with health, metric history, logs, traces and the dependency graph. The `api` container applies migrations and creates the first admin.

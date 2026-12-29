@@ -159,6 +159,15 @@ services:
         condition: service_started
       tempo:
         condition: service_healthy
+    # docker_stats reads the container list first and subscribes to start events a moment later; a container
+    # started in between never gets metrics. So the lab waits until the collector has run for 5 s. The
+    # image has no shell or HTTP client, hence no real readiness probe (dev-log 2026-12-29).
+    healthcheck:
+      test: ["CMD", "/otelcol-contrib", "--version"]
+      start_period: 60s
+      start_interval: 5s
+      interval: 1h
+      timeout: 5s
     deploy:
       resources:
         limits:
@@ -244,6 +253,9 @@ services:
     volumes:
       - ../lab/shop-db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
       # No named volume: the shop starts from the same state on every recreate (reproducible runs).
+    depends_on:
+      otel-collector:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U shop -d shop"]
       interval: 5s
@@ -297,7 +309,7 @@ services:
       toxiproxy:
         condition: service_started
       otel-collector:
-        condition: service_started
+        condition: service_healthy
     deploy:
       resources:
         limits:
@@ -349,7 +361,7 @@ services:
       - "127.0.0.1:8082:8080" # fault flags / debugging only
     depends_on:
       otel-collector:
-        condition: service_started
+        condition: service_healthy
     deploy:
       resources:
         limits:
