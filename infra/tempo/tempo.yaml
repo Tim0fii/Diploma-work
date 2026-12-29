@@ -17,6 +17,11 @@ distributor:
         http:
           endpoint: 0.0.0.0:4318
 
+# Search leaves out the newest part of the time range, because those traces may be incomplete. The default
+# of 30 s hides fresh traces for too long in the UI; a trace counts as finished after 5 s without spans.
+query_frontend:
+  query_end_cutoff: 10s
+
 # Service graphs = the dependency graph for the platform (ADR-0002); span-metrics for per-span RED.
 metrics_generator:
   registry:

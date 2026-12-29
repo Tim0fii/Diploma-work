@@ -220,6 +220,15 @@ Add an entry every time something breaks, takes much longer than planned, or a t
 - Time lost: ~0.3 h
 - Thesis relevance: lesson learned (missing data looks like "no anomaly"; experiment runs must check that every service has all signals before a fault is injected).
 
+### 2026-12-29 — New traces appear in the search only after 30 seconds
+- Phase: 2
+- Context: Clean-start runs of `smoke_platform.py`; the trace search was sometimes empty although the trace could be opened by its ID.
+- Problem: Measured three times: readable by ID after 2 s, found by search after 30 s.
+- Root cause: `query_frontend.query_end_cutoff` (default 30 s in Tempo 3) leaves the newest part of the range out of every search, so that results are complete. The smoke test searched only once.
+- Resolution: Cutoff set to 10 s (`live_store.max_trace_idle` is 5 s); the smoke test waits for the result.
+- Time lost: ~0.2 h
+- Thesis relevance: implementation detail (delay of the traces signal; relevant for detection delay if trace search is used as evidence).
+
 ### 2026-12-29 — Phase 2 summary (Backend core + UI shell)
 - Phase: 2
 - Delivered (backend): PostgreSQL models and migration (users, api_keys, services); login with JWT access tokens (15 min) and rotating refresh tokens (7 d, HttpOnly cookie, Redis denylist), Argon2, login throttling; roles viewer < engineer < admin; user and API-key administration; OTLP ingest gateway for connected applications (ADR-0007); clients for Prometheus, Loki and Tempo with retries, a total time budget and typed errors; endpoints for services with health, metric history, logs, traces and the dependency graph. The `api` container applies migrations and creates the first admin.

@@ -137,8 +137,11 @@ def check_logs_and_trace(api: Api) -> str:
         return None
 
     trace_id = poll(attempt, "no order-service log line leads to a complete trace")
-    found = api.get("traces", service="payment-service", min_duration_ms=1)
-    expect(found, "trace search by service and duration found nothing")
+    # Search shows a trace later than access by ID (query_end_cutoff in tempo.yaml).
+    found = poll(
+        lambda: api.get("traces", service="payment-service", min_duration_ms=1),
+        "trace search by service and duration found nothing",
+    )
     return f"log line -> trace {trace_id} with all four services; search found {len(found)} traces"
 
 
