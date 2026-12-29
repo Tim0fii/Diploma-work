@@ -33,6 +33,7 @@ A major-version change during development needs an ADR in `docs/adr/` (this beco
 | httpx | 0.29.x | Queries to Prometheus / Loki / Tempo HTTP APIs; URL checks. |
 | dnspython | 2.9.x | DNS resolution check for external URL monitoring. |
 | PyJWT + pwdlib[argon2] | 2.15.x / 0.4.x | JWT access/refresh tokens, Argon2 password hashing. |
+| email-validator | 2.4.x | Needed by Pydantic for e-mail fields. |
 | APScheduler | 3.11.x | Periodic jobs (URL checks, analytics ticks). |
 | sse-starlette | 4.0.x | Server-Sent Events for live dashboard updates. |
 | structlog | 26.1.x | JSON structured logs with trace_id (the platform observes itself too). |
@@ -59,7 +60,7 @@ A major-version change during development needs an ADR in `docs/adr/` (this beco
 | Zustand | 5.1.x | Small client state (auth, filters). |
 | Zod | 4.6.x | Runtime validation of API responses. |
 | Recharts | 3.11.x | Metric charts. |
-| @xyflow/react (React Flow) | 13.1.x | Service dependency graph + trace waterfall helper. |
+| @xyflow/react (React Flow) | 13.1.x | Service dependency graph (the trace waterfall is plain HTML/CSS). |
 | lucide-react | 1.94.x | Icons. |
 | Vitest / Playwright / ESLint | 5.1.x / 1.66.x / 10.17.x | Unit, e2e (demo flow), lint. |
 
@@ -98,6 +99,7 @@ A major-version change during development needs an ADR in `docs/adr/` (this beco
 | Python (unspecified) | 3.14 | Ecosystem stability. | 0004 |
 | Loki (unspecified) | 3.7 not 4.0 | 4.0 was RC; breaking removals. | 0005 |
 | TypeScript 7.1 (stack plan) | **TypeScript 6.0** | typescript-eslint does not support the native TS 7 compiler. | 0006 |
+| Connected apps → collector with a token | **Connected apps → platform API (API key) → collector** | Keys per application that can be revoked immediately. | 0007 |
 
 ## 7. Resource budget
 

@@ -8,7 +8,7 @@
                   │                      │                                               │
                   └──► payment-service (Go)   └──► inventory-service (Py) ──► toxiproxy ─┘
                          all services ── OTLP (traces, metrics, logs) ──┐
- Connected apps ── OTLP + API key ──────────────────────────────────────┤
+ Connected apps ── OTLP/HTTP + API key ──► api (checks the key) ────────┤
                                                                         ▼
                                                    OpenTelemetry Collector (contrib)
                                          ┌───────────────┼───────────────┐
@@ -66,9 +66,9 @@ class RcaMethod(Protocol):
 
 | Table | Key columns |
 |---|---|
-| users | id, email, password_hash, role, is_active |
-| api_keys | id, name, key_hash, service_scope, created_by, revoked_at |
-| services | id, name, source (`lab`/`connected`/`external`), language |
+| users | id, email, password_hash, role, is_active, token_version, last_login_at |
+| api_keys | id, name, prefix, key_hash, service_scope, created_by, last_used_at, revoked_at |
+| services | id, name, source (`lab`/`connected`), language |
 | dependency_snapshots | id, captured_at, edges (jsonb) |
 | anomaly_events | id, service_id, signal, method, value, baseline, score, explanation, ts, incident_id |
 | incidents | id, title, priority, status, assignee_id, strategy, opened_at, resolved_at |
@@ -89,7 +89,7 @@ services (Postgres, Redis, Mailpit) bind to all interfaces. Containers talk to e
 | Port | Service | Port | Service |
 |---|---|---|---|
 | 5173 | web (dev) | 4317/4318 | collector OTLP gRPC/HTTP (lab, no auth) |
-| 8000 | api | 4319/4320 | collector OTLP gRPC/HTTP for connected apps, Bearer token — *public* |
+| 8000 | api, incl. OTLP/HTTP for connected apps at `/api/ingest` — *public* | 4320 | collector OTLP HTTP, only for the api (ADR-0007) |
 | 8080 | api-gateway (demo) — *public* | 9090 | Prometheus |
 | 8081 / 8082 / 8083 | order / payment / inventory (`/__fault`, debugging) | 3100 | Loki |
 | 5432 | platform Postgres | 3200 | Tempo |
@@ -98,6 +98,20 @@ services (Postgres, Redis, Mailpit) bind to all interfaces. Containers talk to e
 
 shop-db has no host port; services reach it only through Toxiproxy (`toxiproxy:15432` for order-service,
 `toxiproxy:15433` for inventory-service), so every DB call can be faulted per edge.
+
+### Service health and dependency edges
+
+Computed on request from the last 2 minutes of telemetry; every state comes with a reason (NFR-06). The limits are
+settings (`SENTINEL_HEALTH_*`), not learned baselines; anomaly detection (Phase 3) is separate.
+
+| State | Rule |
+|---|---|
+| down | no telemetry for 90 s, or ≥ 90 % of the requests fail |
+| degraded | ≥ 5 % of the requests fail, or p95 latency ≥ 500 ms |
+| healthy | otherwise |
+| unknown | Prometheus is unavailable; the services stay listed from PostgreSQL |
+
+Edges use the same limits (`error`, `slow`, `ok`) plus `idle` for edges seen in the last hour without current calls.
 
 ## 6. Fault scenarios (ground truth = target service)
 

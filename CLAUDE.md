@@ -39,10 +39,14 @@ Run from the repo root. One-time: `Copy-Item .env.example .env`. Image tags come
 - Compose base: `docker compose --env-file infra/versions.env --env-file .env -f infra/docker-compose.yml`
 - Start core: `<base> up -d --wait` · Start lab: `<base> --profile lab up -d` · Debug UI (Grafana): add `--profile debug`
 - Validate: `<base> config --quiet`
-- Backend: `cd platform; uv sync; uv run pytest; uv run ruff check .; uv run ruff format --check .; uv run mypy`
+- Backend: `cd platform; uv sync; uv run pytest; uv run ruff check .; uv run ruff format --check .; uv run mypy` (pytest needs Postgres and Redis from the running stack; it uses its own database `sentinel_test` and Redis DB 15)
 - Web: `cd web; npm ci; npm run dev` / `npm test` / `npm run lint` / `npm run typecheck`
 - Pre-commit hooks (once per clone): `cd platform; uv run pre-commit install`
 - Lab end-to-end check (Phase 1 done criteria): `<base> --profile lab up -d --build --wait`, then `uv run infra/scripts/smoke_telemetry.py`
+- Platform check (Phase 2 done criteria), same stack: `uv run infra/scripts/smoke_platform.py`
+- API: http://localhost:8000/api/docs · Web: http://localhost:5173 · first login: `SENTINEL_ADMIN_EMAIL` / `SENTINEL_ADMIN_PASSWORD` from `.env`
+- API without Docker (stop the `api` container first): `cd platform; uv run python -m sentinel.cli migrate; uv run uvicorn --factory sentinel.api.main:create_app --reload`
+- New migration: `cd platform; uv run alembic revision --autogenerate -m "..."` (`tests/test_db.py` fails when models and migrations differ)
 - Load: `<base> --profile lab --profile load up -d` (env `K6_RATE`, `K6_DURATION`, `K6_SEED`); fault flags: `PUT localhost:808{0..3}/__fault/{errors,cpu,memory}`, `DELETE .../__fault`
 - Run the GitHub Actions CI locally before pushing: `act push` (Docker must be running; runner image pinned in `.actrc`). On Windows act skips the steps that start containers (bind mounts break); stop the local stack first, run the lab check above directly.
 - Windows note: if `uv` fails installing Python under `%APPDATA%`, set `UV_PYTHON_INSTALL_DIR=%USERPROFILE%\.uv-python` (see dev-log 2026-12-20).

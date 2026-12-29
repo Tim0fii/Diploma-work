@@ -170,3 +170,42 @@ Add an entry every time something breaks, takes much longer than planned, or a t
 - Verified locally (clean volumes): smoke test passes — one trace across api-gateway, order, inventory, payment in nodejs/python/go; Loki logs with the same trace_id from all four services; service-graph edges incl. both shop-db edges; `http_server_request_duration_seconds` from all four services; container metrics per service. Fault flags (HTTP 500 cascade to 502, CPU ≈ 100 % of one core, memory capped at `max_mb`), Toxiproxy latency (checkout 0.06 s → 2.2 s) and Bearer auth (401/401/200) checked by hand. k6 20 req/s: 0 % errors, p95 88 ms; whole stack ≈ 0.8 GB RAM. `act push`: all jobs green (container steps skipped, see above).
 - Deviations: collector runs as root for `docker_stats`; Tempo needs `enable_client_server_prefix`; gateway uses an explicit ESM preload instead of the plain register entry.
 - Not done (by plan): `fault_injections` ground-truth rows are written by the platform's lab-control API in Phase 3; the services only log flag changes with exact UTC timestamps.
+
+### 2026-12-29 — Tempo resets the service-graph counters every 10 seconds
+- Phase: 2
+- Context: Call rates on the edges of the dependency graph (FR-08).
+- Problem: `rate(traces_service_graph_request_total)` gave about 2.7 req/s where about 8 were real, and the `user → api-gateway` edge was often missing. The raw counter went up and down (34, 74, 34, 0, 75, …) although there is only one Tempo instance.
+- Root cause: `enable_virtual_node_label: true` in Tempo 3.1.2. The processor appends `virtual_node` to its own copy of `dimensions`; every 10 s Tempo compares that copy with the configuration, sees a difference, and replaces the processor ("replacing metric, counters will be reset" in the log at level info). Found by reading `modules/generator/instance.go` and `servicegraphs.go` at tag v3.1.2.
+- Resolution: Option switched off. Virtual nodes are recognised by `connection_type="virtual_node"` and the missing `*_sentinel_source` label on their side. `smoke_platform.py` now compares the call rate of an edge with the request rate of the called service.
+- Time lost: ~0.5 h
+- Thesis relevance: lesson learned (Phase 1 only checked that the edges exist; the values were wrong. RCA would have used them).
+
+### 2026-12-29 — Calls to a dead service were missing in the dependency graph
+- Phase: 2
+- Context: `docker pause inventory-service` (scenario S5) while watching the graph.
+- Problem: `order-service → inventory-service` stayed "OK" with a falling call rate, although order-service was failing because of it.
+- Root cause: A call that times out has no server span. Tempo keeps such an unpaired client span only if it names its peer in one of `peer_attributes`, and HTTP client spans have only `server.address`. Adding `server.address` to `peer_attributes` is not possible: server spans carry it too, so the caller `user` would be renamed to `api-gateway`.
+- Resolution: The collector copies `server.address` to `peer.service` on CLIENT spans (`transform/peer_service`). The failed calls now count on the same edge.
+- Time lost: ~0.3 h
+- Thesis relevance: implementation detail, important for RCA (the edge to the root cause must not disappear during the fault).
+
+### 2026-12-29 — Smaller Phase 2 findings
+- Phase: 2
+- Tempo's default service-graph buckets start at 100 ms, so every edge had p95 ≈ 95 ms. Own buckets from 1 ms to 10 s.
+- Tempo records 0 s as client latency for a caller without telemetry; edge p95 uses the server side for such callers.
+- Alembic `timezone = UTC` fails on Windows ("Can't locate timezone: UTC", no tz database); the option was removed.
+- React Router does not queue several `setSearchParams` calls like `useState`; the last one won and the text filter was lost. Found by a UI test; filters are now changed in one call.
+- @xyflow/react 13 has no `colorMode` property any more; the theme comes from `data-theme` on `<html>`.
+- `SameSite=Strict` refresh cookie: the web dev server proxies `/api`, so the browser sees one origin.
+- Tempo grew to 455 of 512 MB under 8 req/s; limit raised to 768 MB with `GOMEMLIMIT=500MiB`, so it is not killed during a long experiment.
+- Config files are bind-mounted: `docker compose up -d` does not notice a changed file, the container needs a restart.
+- Time lost: ~1 h in total
+- Thesis relevance: implementation details.
+
+### 2026-12-29 — Phase 2 summary (Backend core + UI shell)
+- Phase: 2
+- Delivered (backend): PostgreSQL models and migration (users, api_keys, services); login with JWT access tokens (15 min) and rotating refresh tokens (7 d, HttpOnly cookie, Redis denylist), Argon2, login throttling; roles viewer < engineer < admin; user and API-key administration; OTLP ingest gateway for connected applications (ADR-0007); clients for Prometheus, Loki and Tempo with retries, a total time budget and typed errors; endpoints for services with health, metric history, logs, traces and the dependency graph. The `api` container applies migrations and creates the first admin.
+- Delivered (web): login, service overview, service page with charts (or the same data as a table), log viewer with links to traces, trace search and waterfall, dependency graph with a table of all edges, administration of users and API keys. Filters are part of the URL. Times are shown in the browser's time zone.
+- Verified: 64 backend tests against real PostgreSQL and Redis (94 % coverage), 22 web tests, both smoke tests on the live lab. Checked in the browser with load: payment-service with 40 % errors (degraded, red edges), `docker pause inventory-service` (callers degrade first, the paused service is "down" after 90 s), Loki stopped (clear message, other pages keep working).
+- Deviations: connected applications use OTLP/HTTP through the API instead of the collector directly (ADR-0007).
+- Not done, on purpose: tables for incidents, faults and monitors come with their phases; the platform does not instrument itself with OpenTelemetry yet (NFR-09); no static YAML fallback for the graph (ADR-0002); the web app runs as a dev server, a production container is still to do. The health limits are fixed settings, not learned baselines.
