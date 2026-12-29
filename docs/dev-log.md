@@ -202,10 +202,19 @@ Add an entry every time something breaks, takes much longer than planned, or a t
 - Time lost: ~1 h in total
 - Thesis relevance: implementation details.
 
+### 2026-12-29 — Smoke test failed on GitHub but not locally: empty service registry
+- Phase: 2
+- Context: First push of Phase 2; the job `lab (end-to-end telemetry)` failed in `smoke_platform.py`, all other jobs were green.
+- Problem: `GET /api/services/order-service/metrics` returned HTTP 404. Not visible locally, where the database was already filled; with an empty `services` table it failed in 1 of 6 local runs.
+- Root cause: Services were registered only when somebody requested the service list. The checks run in parallel, so the metrics request could come first. A direct link to a new service had the same problem.
+- Resolution: The endpoint looks an unknown service up in the telemetry before it answers 404; test added. Reproduced with a second compose project (`-p sentinel-ci`) with empty volumes.
+- Time lost: ~0.3 h
+- Thesis relevance: lesson learned (test on a clean environment; a filled development database hides order dependencies).
+
 ### 2026-12-29 — Phase 2 summary (Backend core + UI shell)
 - Phase: 2
 - Delivered (backend): PostgreSQL models and migration (users, api_keys, services); login with JWT access tokens (15 min) and rotating refresh tokens (7 d, HttpOnly cookie, Redis denylist), Argon2, login throttling; roles viewer < engineer < admin; user and API-key administration; OTLP ingest gateway for connected applications (ADR-0007); clients for Prometheus, Loki and Tempo with retries, a total time budget and typed errors; endpoints for services with health, metric history, logs, traces and the dependency graph. The `api` container applies migrations and creates the first admin.
 - Delivered (web): login, service overview, service page with charts (or the same data as a table), log viewer with links to traces, trace search and waterfall, dependency graph with a table of all edges, administration of users and API keys. Filters are part of the URL. Times are shown in the browser's time zone.
-- Verified: 64 backend tests against real PostgreSQL and Redis (94 % coverage), 22 web tests, both smoke tests on the live lab. Checked in the browser with load: payment-service with 40 % errors (degraded, red edges), `docker pause inventory-service` (callers degrade first, the paused service is "down" after 90 s), Loki stopped (clear message, other pages keep working).
+- Verified: 65 backend tests against real PostgreSQL and Redis (94 % coverage), 22 web tests, both smoke tests on the live lab. Checked in the browser with load: payment-service with 40 % errors (degraded, red edges), `docker pause inventory-service` (callers degrade first, the paused service is "down" after 90 s), Loki stopped (clear message, other pages keep working).
 - Deviations: connected applications use OTLP/HTTP through the API instead of the collector directly (ADR-0007).
 - Not done, on purpose: tables for incidents, faults and monitors come with their phases; the platform does not instrument itself with OpenTelemetry yet (NFR-09); no static YAML fallback for the graph (ADR-0002); the web app runs as a dev server, a production container is still to do. The health limits are fixed settings, not learned baselines.

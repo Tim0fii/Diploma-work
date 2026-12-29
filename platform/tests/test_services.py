@@ -131,8 +131,15 @@ async def test_metric_history_is_aligned_and_keeps_gaps(
     }  # fmt: skip
 
 
-async def test_metric_history_errors(viewer: AsyncClient, session: AsyncSession) -> None:
+async def test_metric_history_of_a_service_nobody_listed_yet(
+    viewer: AsyncClient, backends: FakeBackends
+) -> None:
+    backends.on_promql(r"last_over_time\(target_info", (_target("payment"), 1))
     assert (await viewer.get("/api/services/nope/metrics")).status_code == 404
+    assert (await viewer.get("/api/services/payment/metrics")).status_code == 200
+
+
+async def test_metric_history_errors(viewer: AsyncClient, session: AsyncSession) -> None:
     session.add(Service(name="orders", source=ServiceSource.LAB))
     await session.commit()
     response = await viewer.get("/api/services/orders/metrics")  # Prometheus not reachable

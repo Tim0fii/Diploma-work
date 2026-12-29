@@ -77,7 +77,10 @@ async def service_metrics(
     name: str, time_range: TimeRangeDep, resources: ResourcesDep, session: SessionDep
 ) -> ServiceMetricsOut:
     if not await service_exists(session, name):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Service not found")
+        # The registry is filled by the service list; a direct link may come first.
+        discovered = await discover_services(resources.prometheus)
+        if name not in {service.name for service in await register_discovered(session, discovered)}:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Service not found")
     history = await metric_history(resources.prometheus, name, time_range.start, time_range.end)
     return ServiceMetricsOut(
         service=name,

@@ -148,7 +148,7 @@ def check_graph(api: Api) -> str:
         rps = {(e["source"], e["target"]): e["rps"] for e in graph["edges"] if e["rps"]}
         # Edges and services are counted by different pipelines and must agree; they do not when
         # Tempo restarts its service-graph processor (dev-log 2026-12-29).
-        served = {s["name"]: s["rps"] for s in api.get("services")}["payment-service"] or 0
+        served = {s["name"]: s["rps"] for s in api.get("services")}.get("payment-service") or 0
         called = rps.get(("api-gateway", "payment-service"), 0)
         agree = served > 0 and abs(called - served) <= 0.3 * served
         return len(graph["edges"]) if rps.keys() >= EDGES and agree else None
