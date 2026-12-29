@@ -16,6 +16,18 @@ jobs:
   platform:
     name: platform (Python)
     runs-on: ubuntu-24.04
+    services: # same versions as infra/versions.env; credentials are the defaults of tests/conftest.py
+      postgres:
+        image: postgres:18.7-alpine
+        env:
+          POSTGRES_USER: sentinel
+          POSTGRES_PASSWORD: change-me
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U sentinel" --health-interval 2s --health-retries 30
+      redis:
+        image: redis:8.8.6-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-retries 30
     defaults:
       run:
         working-directory: platform
@@ -34,7 +46,7 @@ jobs:
       - name: Mypy (strict)
         run: uv run mypy
       - name: Pytest
-        run: uv run pytest --cov --cov-report=term
+        run: uv run pytest --cov --cov-report=term --cov-fail-under=70
 
   web:
     name: web (React)
@@ -112,7 +124,7 @@ jobs:
         run: $COMPOSE --profile lab --profile debug --profile load config --quiet
       - name: Start core services and wait for healthchecks
         if: ${{ !env.ACT }}
-        run: $COMPOSE up -d --wait --wait-timeout 180
+        run: $COMPOSE up -d --build --wait --wait-timeout 300
       - name: Show status
         if: ${{ always() && !env.ACT }}
         run: $COMPOSE ps -a
@@ -141,6 +153,9 @@ jobs:
       - name: Telemetry smoke test (Phase 1 done criteria)
         if: ${{ !env.ACT }}
         run: uv run infra/scripts/smoke_telemetry.py
+      - name: Platform smoke test (Phase 2 done criteria)
+        if: ${{ !env.ACT }}
+        run: uv run infra/scripts/smoke_platform.py
       - name: Show status
         if: ${{ always() && !env.ACT }}
         run: $COMPOSE ps -a
