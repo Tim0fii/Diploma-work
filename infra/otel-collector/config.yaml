@@ -4,14 +4,14 @@
 #   * the `batch` processor is Deprecated -> batching is done in each exporter's `sending_queue.batch`.
 #
 # Data flow: lab services --OTLP--> :4317/:4318      ┐
-#            connected apps --OTLP + Bearer--> :4319/:4320 ├─> traces -> Tempo, metrics -> Prometheus, logs -> Loki
+#            connected apps --OTLP + API key--> api --> :4320 ├─> traces -> Tempo, metrics -> Prometheus, logs -> Loki
 #            docker_stats (container CPU/memory)        ┘
 
 extensions:
   health_check:
     endpoint: 0.0.0.0:13133
-  # Connected applications (FR, operating mode 3) must send `Authorization: Bearer <token>`.
-  # Phase 2 replaces the static token with per-app API keys.
+  # Only the platform API knows this token. It checks the API key of a connected application and
+  # forwards the OTLP request here (ADR-0007).
   bearertokenauth/connected:
     scheme: Bearer
     token: ${env:SENTINEL_OTLP_TOKEN}
@@ -24,15 +24,12 @@ receivers:
         endpoint: 0.0.0.0:4317
       http:
         endpoint: 0.0.0.0:4318
-  # Connected applications from outside: bearer-token authenticated.
+  # Connected applications, forwarded by the API ingest gateway (OTLP/HTTP only).
   otlp/connected:
     protocols:
-      grpc:
-        endpoint: 0.0.0.0:4319
-        auth:
-          authenticator: bearertokenauth/connected
       http:
         endpoint: 0.0.0.0:4320
+        include_metadata: true # x-sentinel-service-scope, see resource/connected
         auth:
           authenticator: bearertokenauth/connected
   # Container CPU / memory for every compose service (risk R7 in docs/01).
@@ -59,6 +56,11 @@ processors:
       - key: sentinel.source
         value: connected
         action: upsert
+      # A key limited to one service always reports as that service, whatever the client claims.
+      # Without the header this is a no-op.
+      - key: service.name
+        from_context: metadata.x-sentinel-service-scope
+        action: upsert
 
   # Behind Toxiproxy, DB client spans carry server.address=toxiproxy. Tempo 3 names the database node
   # peer.service -> server.address -> ..., so without this both DB edges would point at "toxiproxy".
@@ -66,6 +68,14 @@ processors:
     error_mode: ignore
     trace_statements:
       - set(span.attributes["peer.service"], "shop-db") where span.kind == SPAN_KIND_CLIENT and (span.attributes["db.system"] == "postgresql" or span.attributes["db.system.name"] == "postgresql")
+
+  # A call that fails before it reaches the other service (timeout, refused) has no server span. Tempo
+  # keeps such an edge only if the client span names its peer; otherwise calls to a dead service would
+  # be missing in the dependency graph exactly when they matter.
+  transform/peer_service:
+    error_mode: ignore
+    trace_statements:
+      - set(span.attributes["peer.service"], span.attributes["server.address"]) where span.kind == SPAN_KIND_CLIENT and span.attributes["peer.service"] == nil and span.attributes["server.address"] != nil
 
   # Only containers of this compose project; ignore anything else running on the host.
   filter/docker_project:
@@ -112,11 +122,11 @@ service:
   pipelines:
     traces/lab:
       receivers: [otlp]
-      processors: [memory_limiter, resource/lab, transform/shop_db_peer]
+      processors: [memory_limiter, resource/lab, transform/shop_db_peer, transform/peer_service]
       exporters: [otlp_grpc/tempo]
     traces/connected:
       receivers: [otlp/connected]
-      processors: [memory_limiter, resource/connected]
+      processors: [memory_limiter, resource/connected, transform/peer_service]
       exporters: [otlp_grpc/tempo]
     metrics/lab:
       receivers: [otlp]

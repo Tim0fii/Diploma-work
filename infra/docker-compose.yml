@@ -4,15 +4,15 @@
 #   docker compose --env-file infra/versions.env --env-file .env -f infra/docker-compose.yml up -d
 #
 # Profiles (docs/02 §5):
-#   core  — services WITHOUT a `profiles:` key; they always start: platform DB, Redis, Mailpit and the
-#           telemetry pipeline (OTel Collector -> Prometheus / Loki / Tempo).
+#   core  — services WITHOUT a `profiles:` key; they always start: api, platform DB, Redis, Mailpit
+#           and the telemetry pipeline (OTel Collector -> Prometheus / Loki / Tempo).
 #   lab   — demo shop: api-gateway (Node), order-service + inventory-service (Python),
 #           payment-service (Go), shop-db behind Toxiproxy.
 #   debug — Grafana for checking raw telemetry (not the product UI).
 #   load  — k6 constant traffic against the demo shop.
 #
 # Every image reference uses `${VAR:?}` so a missing versions.env fails loudly instead of pulling `latest`.
-# Ports bound to 127.0.0.1 are for local debugging/the platform only; 4319/4320 (connected apps) are public.
+# Ports bound to 127.0.0.1 are for local debugging/the platform only. Connected apps send OTLP to the api (:8000).
 
 name: sentinel
 
@@ -99,6 +99,44 @@ services:
     logging: *default-logging
     restart: unless-stopped
 
+  # -------------------------------------------------------- core: platform ----
+  # Applies migrations and creates the first admin on start, then serves the REST API (docs: /api/docs).
+  # Telemetry backends are not in depends_on: the API must work (degraded) without them (NFR-03).
+  api:
+    build:
+      context: ../platform
+      args:
+        PYTHON_BASE_IMAGE: ${PYTHON_BASE_IMAGE:?PYTHON_BASE_IMAGE not set - pass --env-file infra/versions.env}
+        UV_IMAGE: ${UV_IMAGE:?UV_IMAGE not set - pass --env-file infra/versions.env}
+    image: sentinel/platform:dev
+    environment:
+      SENTINEL_ENV: ${SENTINEL_ENV:-dev}
+      SENTINEL_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      SENTINEL_REDIS_URL: redis://redis:6379/0
+      SENTINEL_JWT_SECRET: ${SENTINEL_JWT_SECRET:?SENTINEL_JWT_SECRET not set - copy .env.example to .env}
+      SENTINEL_CORS_ORIGINS: ${SENTINEL_CORS_ORIGINS:-http://localhost:5173}
+      SENTINEL_ADMIN_EMAIL: ${SENTINEL_ADMIN_EMAIL:?SENTINEL_ADMIN_EMAIL not set - copy .env.example to .env}
+      SENTINEL_ADMIN_PASSWORD: ${SENTINEL_ADMIN_PASSWORD:?SENTINEL_ADMIN_PASSWORD not set - copy .env.example to .env}
+      SENTINEL_PROMETHEUS_URL: http://prometheus:9090
+      SENTINEL_LOKI_URL: http://loki:3100
+      SENTINEL_TEMPO_URL: http://tempo:3200
+      SENTINEL_COLLECTOR_URL: http://otel-collector:4320
+      SENTINEL_OTLP_TOKEN: ${SENTINEL_OTLP_TOKEN}
+      TZ: UTC
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    logging: *default-logging
+    restart: unless-stopped
+
   # ------------------------------------------------------ core: telemetry ----
   otel-collector:
     image: ${OTEL_COLLECTOR_IMAGE:?OTEL_COLLECTOR_IMAGE not set - pass --env-file infra/versions.env}
@@ -113,8 +151,7 @@ services:
     ports:
       - "127.0.0.1:4317:4317" # OTLP gRPC (lab, unauthenticated)
       - "127.0.0.1:4318:4318" # OTLP HTTP (lab, unauthenticated)
-      - "4319:4319" # OTLP gRPC for connected apps (Bearer token)
-      - "4320:4320" # OTLP HTTP for connected apps (Bearer token)
+      - "127.0.0.1:4320:4320" # OTLP HTTP, only for the API ingest gateway (ADR-0007)
     depends_on:
       prometheus:
         condition: service_healthy
@@ -174,6 +211,8 @@ services:
   tempo:
     image: ${TEMPO_IMAGE:?TEMPO_IMAGE not set - pass --env-file infra/versions.env}
     command: ["-target=all", "-config.file=/etc/tempo/tempo.yaml"]
+    environment:
+      GOMEMLIMIT: 500MiB # collect garbage harder before the container limit is reached
     volumes:
       - ./tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
       - tempo-data:/var/tempo
@@ -188,7 +227,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512m
+          memory: 768m
     logging: *default-logging
     restart: unless-stopped
 
